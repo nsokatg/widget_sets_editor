@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ウィジェット sets エディタ</title>
+<style>
+:root{color-scheme:light;--bg:#eef3f6;--card:#fff;--ink:#34495a;--line:#cfdbe3;--blue:#cfe3f1;--mint:#d5ece2;--pink:#f5dcdc}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "BIZ UDPGothic","Hiragino Sans",Meiryo,sans-serif}
+main{max-width:860px;margin:auto;padding:16px}
+h1{font-size:20px;margin:4px 0 12px}
+h2{font-size:16px;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;background:#fff;padding:6px 10px}
+button{background:var(--blue);cursor:pointer}
+button.add{background:var(--mint)}
+button.del{background:var(--pink)}
+button.on{outline:2px solid #5b8db3;font-weight:bold}
+button:disabled{opacity:.4;cursor:default}
+textarea{width:100%;font:12px/1.5 Consolas,monospace}
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+.row{display:grid;grid-template-columns:2em 1fr 1.4fr 44px 92px auto;gap:6px;align-items:center;margin-bottom:6px}
+.row input{width:100%;min-width:0}
+.row input[type=color]{padding:2px;height:36px}
+.row .bar{margin:0;flex-wrap:nowrap}
+.off{opacity:.55}
+#preview{padding:12px 0}
+.widget{display:flex;flex-direction:column;justify-content:center;border-radius:22px;overflow:hidden;flex:none;font-family:-apple-system,"Hiragino Sans",Meiryo,sans-serif;line-height:1.25}
+.stack{display:flex;flex:none;min-width:0;overflow:hidden}
+.text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+.tap{cursor:pointer}.tap:active{filter:brightness(1.4)}
+#msg{min-height:1.6em;font-weight:bold}
+@media(max-width:600px){.row{grid-template-columns:2em 1fr 1fr}}
+</style>
+</head>
+<body>
+<main>
+<h1>ウィジェット sets エディタ</h1>
+
+<section>
+<details>
+<summary>現在のスクリプトを読み込む</summary>
+<p>Scriptableのコード全体を貼り付けて「読み込む」を押してください。</p>
+<textarea id="src" rows="8"></textarea>
+<div class="bar"><button id="load">読み込む</button><button id="reset" class="del">初期状態に戻す</button></div>
+</details>
+<div id="msg" role="status"></div>
+</section>
+
+<section>
+<h2>組とボタンの編集</h2>
+<div class="bar" id="tabs"></div>
+<div class="bar">
+<button class="add" id="newSet">組を追加</button>
+<button class="add" id="dupSet">この組を複製</button>
+<button class="del" id="delSet">この組を削除</button>
+</div>
+<div id="rows"></div>
+<div class="bar"><button class="add" id="addRow">ボタンを追加</button></div>
+</section>
+
+<section>
+<h2>エミュレーター</h2>
+<div class="bar">
+<label>サイズ <select id="family"><option value="small">小</option><option value="medium" selected>中</option><option value="large">大</option><option value="extraLarge">特大</option></select></label>
+<label>横 <select id="cols"></select></label>
+<label>縦 <select id="rowsN"></select></label>
+<label>背景 <input type="color" id="bg" value="#000000"></label>
+<label>文字 <input type="color" id="fg" value="#ffffff"></label>
+</div>
+<div style="overflow-x:auto"><div id="preview"></div></div>
+<div id="tapInfo" role="status">ボタンをクリックすると、起動するショートカットを確認できます。</div>
+<div class="bar">Parameter欄：<code id="param"></code><button id="copyParam">コピー</button></div>
+</section>
+
+<section>
+<h2>完成したスクリプト</h2>
+<div class="bar"><button id="copy">全体をコピー</button><button id="save">.jsで保存</button></div>
+<textarea id="out" rows="14" readonly></textarea>
+</section>
+</main>
+
+<script type="text/plain" id="tpl">// 組ごとに [表示名, ショートカット名, ボタン色] を必要な数だけ設定
+const sets = {
+  "1": [
+    ["メモ", "メモを開く", "#1F1F1F"],
+    ["天気", "天気を見る", "#1F1F1F"]
+  ],
+  "2": [
+    ["メモ", "メモを開く", "#1F1F1F"],
+    ["天気", "天気を見る", "#1F1F1F"],
+    ["写真", "写真を開く", "#1F1F1F"],
+    ["検索", "Web検索", "#1F1F1F"],
+    ["大学HP", "大学HPを開く", "#1F1F1F"],
+    ["予定", "予定を開く", "#1F1F1F"],
+    ["地図", "地図を開く", "#1F1F1F"],
+    ["タイマー", "タイマー開始", "#1F1F1F"]
+  ]
+};
+
+// Parameter欄：組番号,背景色,横x縦,文字色 例：2,#000000,4x2,#FFFFFF
+const [no = "", color = "", layout = "", textColorArg = ""] = (args.widgetParameter || "")
+  .split(",").map(s => s.trim());
+const items = sets[no] || sets["1"];
+
+const toHexColor = (val, fallback) => {
+  const cleaned = (val || "").replace(/^#/, "");
+  return /^[0-9a-fA-F]{6}$/.test(cleaned) ? "#" + cleaned : fallback;
+};
+
+const bg = toHexColor(color, "#000000");
+const fg = toHexColor(textColorArg, "#FFFFFF");
+
+const m = layout.match(/^([1-8])\s*[x×]\s*([1-6])$/i);
+const cols = m ? Number(m[1]) : 2;
+const rows = m ? Number(m[2]) : 2;
+
+// ボタンを並べる領域 [横, 縦]（はみ出す場合はここを調整）
+const family = config.widgetFamily || "medium";
+const [W, H] = {
+  medium: [280, 120],
+  large: [280, 280],
+  extraLarge: [600, 280]
+}[family] || [120, 120];
+const gap = 8;
+const size = new Size((W - gap * (cols - 1)) / cols, (H - gap * (rows - 1)) / rows);
+
+const w = new ListWidget();
+w.backgroundColor = new Color(bg);
+w.setPadding(10, 10, 10, 10);
+
+for (let r = 0; r < rows; r++) {
+  const row = w.addStack();
+  row.spacing = gap;
+  for (const [label, name, btn] of items.slice(r * cols, (r + 1) * cols)) {
+    const b = row.addStack();
+    b.size = size;
+    b.backgroundColor = new Color(btn);
+    b.cornerRadius = 12;
+    b.centerAlignContent();
+    b.url = "shortcuts://run-shortcut?name=" + encodeURIComponent(name);
+    b.addSpacer();
+    const t = b.addText(label);
+    t.font = Font.semiboldSystemFont(cols >= 4 ? 13 : 16);
+    t.textColor = new Color(fg);
+    t.lineLimit = 1;
+    t.minimumScaleFactor = 0.6;
+    b.addSpacer();
+  }
+  if (r < rows - 1) w.addSpacer(gap);
+}
+
+Script.setWidget(w);
+if (!config.runsInWidget) await w.presentMedium();
+Script.complete();
+</script>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY = "widgetSetsEditor";
+const tpl = $("tpl").textContent;
+let script = tpl, sets, cur;
+
+const say = t => $("msg").textContent = t;
+const hex = v => /^#?[0-9a-f]{6}$/i.test(v) ? "#" + v.replace("#", "").toUpperCase() : null;
+
+// const sets = {...}; の範囲を探す（文字列とコメント内の括弧は無視）
+function findSets(code) {
+  const m = /const\s+sets\s*=\s*\{/.exec(code);
+  if (!m) throw Error("const sets が見つかりません。");
+  const open = m.index + m[0].length - 1;
+  const re = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/.*|\/\*[\s\S]*?\*\/|[{}]/g;
+  re.lastIndex = open;
+  let depth = 0, t;
+  while ((t = re.exec(code))) {
+    if (t[0] === "{") depth++;
+    if (t[0] === "}" && --depth === 0) return { start: m.index, open, end: t.index + 1 };
+  }
+  throw Error("sets の閉じ括弧がありません。");
+}
+
+function parse(code) {
+  const p = findSets(code);
+  // 貼り付けた本人のコードの sets 部分だけを評価する
+  const obj = Function('"use strict";return (' + code.slice(p.open, p.end) + ")")();
+  for (const k in obj) {
+    if (!Array.isArray(obj[k])) throw Error("組「" + k + "」が配列ではありません。");
+    obj[k] = obj[k].map(a => [String(a[0] ?? ""), String(a[1] ?? ""), hex(String(a[2])) || "#1F1F1F"]);
+  }
+  if (!Object.keys(obj).length) throw Error("組がありません。");
+  return obj;
+}
+
+function build() {
+  const q = JSON.stringify;
+  const body = Object.entries(sets).map(([k, list]) =>
+    "  " + q(k) + ": [\n" + list.map(a => "    [" + a.map(v => q(v)).join(", ") + "]").join(",\n") + "\n  ]"
+  ).join(",\n");
+  const p = findSets(script);
+  return script.slice(0, p.start) + "const sets = {\n" + body + "\n}" + script.slice(p.end);
+}
+
+// ---- Scriptable の簡易エミュレーター ----
+class Color { constructor(hex, alpha = 1) { this.hex = "#" + String(hex).replace("#", ""); this.alpha = alpha; } }
+class Size { constructor(width, height) { this.width = width; this.height = height; } }
+const font = weight => size => ({ size, weight });
+const Font = { systemFont: font(400), mediumSystemFont: font(500), semiboldSystemFont: font(600), boldSystemFont: font(700) };
+class Stack {
+  constructor(vertical) { this.vertical = !!vertical; this.items = []; this.spacing = 0; }
+  addStack() { const s = new Stack(); this.items.push(s); return s; }
+  addSpacer(length) { this.items.push({ spacer: true, length }); }
+  addText(text) { const t = { text: String(text) }; this.items.push(t); return t; }
+  setPadding(t, l, b, r) { this.padding = [t, r, b, l]; }
+  centerAlignContent() { this.align = "center"; }
+  topAlignContent() { this.align = "flex-start"; }
+  bottomAlignContent() { this.align = "flex-end"; }
+  layoutVertically() { this.vertical = true; }
+  layoutHorizontally() { this.vertical = false; }
+}
+class ListWidget extends Stack {
+  constructor() { super(true); }
+  async presentSmall() {} async presentMedium() {} async presentLarge() {} async presentExtraLarge() {}
+}
+
+function toDom(node) {
+  if (node.spacer) return el("div", { style: node.length == null ? "flex:1 1 0" : `flex:0 0 ${node.length}px` });
+  if ("text" in node) {
+    const t = el("div", { className: "text", textContent: node.text });
+    if (node.font) { t.style.fontSize = node.font.size + "px"; t.style.fontWeight = node.font.weight; t.dataset.min = node.font.size * (node.minimumScaleFactor || 1); }
+    if (node.textColor) t.style.color = node.textColor.hex;
+    return t;
+  }
+  const d = el("div", { className: "stack" });
+  d.style.flexDirection = node.vertical ? "column" : "row";
+  d.style.gap = node.spacing + "px";
+  if (node.align) d.style.alignItems = node.align;
+  if (node.padding) d.style.padding = node.padding.map(v => v + "px").join(" ");
+  if (node.size) { if (node.size.width) d.style.width = node.size.width + "px"; if (node.size.height) d.style.height = node.size.height + "px"; }
+  if (node.backgroundColor) d.style.background = node.backgroundColor.hex;
+  if (node.cornerRadius) d.style.borderRadius = node.cornerRadius + "px";
+  if (node.url) {
+    d.classList.add("tap"); d.tabIndex = 0;
+    d.onclick = () => $("tapInfo").textContent = "起動：" + decodeURIComponent(node.url.split("name=")[1] || node.url);
+    d.onkeydown = e => { if (e.key === "Enter") d.click(); };
+  }
+  d.append(...node.items.map(toDom));
+  return d;
+}
+
+let run = 0;
+async function emulate(code) {
+  const id = ++run, family = $("family").value;
+  const [width, height] = { small: [155, 155], medium: [329, 155], large: [329, 345], extraLarge: [690, 345] }[family];
+  let widget;
+  try {
+    const AsyncFunction = (async () => {}).constructor;
+    await new AsyncFunction("args", "config", "Script", "ListWidget", "Color", "Size", "Font", code)(
+      { widgetParameter: $("param").textContent },
+      { widgetFamily: family, runsInWidget: true },
+      { setWidget: w => widget = w, complete() {} },
+      ListWidget, Color, Size, Font);
+    if (id !== run) return;
+    if (!widget) throw Error("Script.setWidget が呼ばれていません。");
+    const d = toDom(widget);
+    d.className = "widget";
+    d.style.width = width + "px";
+    d.style.height = height + "px";
+    $("preview").replaceChildren(d);
+    d.querySelectorAll("[data-min]").forEach(t => {
+      let size = parseFloat(t.style.fontSize);
+      while (t.scrollWidth > t.clientWidth && size > +t.dataset.min) t.style.fontSize = (size -= 0.5) + "px";
+    });
+  } catch (e) {
+    if (id === run) $("preview").textContent = "実行できません：" + e.message;
+  }
+}
+
+function update() {
+  const c = +$("cols").value, r = +$("rowsN").value, f = $("family").value;
+  [...$("rows").children].forEach((e, i) => e.classList.toggle("off", i >= c * r));
+  const over = sets[cur].length - c * r;
+  say(!sets["1"] ? "注意：組1がないと、組番号の指定ミス時にエラーになります。"
+    : over > 0 ? `この配置では後ろの${over}個が表示されません。` : "");
+  $("param").textContent = `${cur},${$("bg").value.toUpperCase()},${c}x${r},${$("fg").value.toUpperCase()}`;
+  $("out").value = build();
+  emulate($("out").value);
+  try { localStorage.setItem(KEY, JSON.stringify({ script: $("out").value })); } catch (e) {}
+}
+
+function el(tag, props) { return Object.assign(document.createElement(tag), props); }
+
+function render() {
+  $("tabs").replaceChildren(...Object.keys(sets).map(k =>
+    el("button", { textContent: `組${k}（${sets[k].length}）`, className: k === cur ? "on" : "", onclick: () => { cur = k; render(); } })));
+  $("delSet").disabled = Object.keys(sets).length < 2;
+  const list = sets[cur];
+  $("rows").replaceChildren(...list.map((item, i) => {
+    const row = el("div", { className: "row" });
+    const label = el("input", { value: item[0], placeholder: "表示名", oninput: () => { item[0] = label.value; update(); } });
+    const name = el("input", { value: item[1], placeholder: "ショートカット名", oninput: () => { item[1] = name.value; update(); } });
+    const pick = el("input", { type: "color", value: item[2].toLowerCase(), title: "ボタン色", oninput: () => { item[2] = code.value = pick.value.toUpperCase(); update(); } });
+    const code = el("input", { value: item[2], title: "色コード", onchange: () => { item[2] = hex(code.value) || item[2]; render(); } });
+    const move = d => { [list[i], list[i + d]] = [list[i + d], list[i]]; render(); };
+    const ops = el("div", { className: "bar" });
+    ops.append(
+      el("button", { textContent: "↑", title: "上へ", disabled: i === 0, onclick: () => move(-1) }),
+      el("button", { textContent: "↓", title: "下へ", disabled: i === list.length - 1, onclick: () => move(1) }),
+      el("button", { textContent: "削除", className: "del", onclick: () => { list.splice(i, 1); render(); } }));
+    row.append(el("span", { textContent: i + 1 }), label, name, pick, code, ops);
+    return row;
+  }));
+  update();
+}
+
+function addSet(list) {
+  let n = 1;
+  while (sets[n]) n++;
+  sets[n] = list;
+  cur = String(n);
+  render();
+}
+
+function load(code) {
+  sets = parse(code);
+  script = code;
+  cur = Object.keys(sets)[0];
+  render();
+}
+
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) {
+    const t = el("textarea", { value: text });
+    document.body.append(t); t.select(); document.execCommand("copy"); t.remove();
+  }
+  say("コピーしました。");
+}
+
+for (let i = 1; i <= 8; i++) $("cols").add(new Option(i, i));
+for (let i = 1; i <= 6; i++) $("rowsN").add(new Option(i, i));
+$("cols").value = $("rowsN").value = 2;
+["family", "cols", "rowsN", "bg", "fg"].forEach(id => $(id).oninput = update);
+$("newSet").onclick = () => addSet([["新規", "", "#1F1F1F"]]);
+$("dupSet").onclick = () => addSet(sets[cur].map(a => [...a]));
+$("delSet").onclick = () => { delete sets[cur]; cur = Object.keys(sets)[0]; render(); };
+$("addRow").onclick = () => { sets[cur].push(["新規", "", "#1F1F1F"]); render(); };
+$("load").onclick = () => {
+  try { load($("src").value); say("読み込みました。"); }
+  catch (e) { say("読み込めません：" + e.message); }
+};
+$("reset").onclick = () => { load(tpl); say("初期状態に戻しました。"); };
+$("copy").onclick = () => copy($("out").value);
+$("copyParam").onclick = () => copy($("param").textContent);
+$("save").onclick = () => {
+  const a = el("a", { href: URL.createObjectURL(new Blob([$("out").value], { type: "text/javascript" })), download: "shortcut_widget.js" });
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+try { load(JSON.parse(localStorage.getItem(KEY)).script); }
+catch (e) { load(tpl); }
+</script>
+</body>
+</html>
