@@ -20,7 +20,7 @@ button.on{outline:2px solid #5b8db3;font-weight:bold}
 button:disabled{opacity:.4;cursor:default}
 textarea{width:100%;font:12px/1.5 Consolas,monospace}
 .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
-.row{display:grid;grid-template-columns:2em 1fr 1.4fr 44px 92px auto;gap:6px;align-items:center;margin-bottom:6px}
+.row{display:grid;grid-template-columns:2em 1fr 1fr 1.3fr 44px 92px auto;gap:6px;align-items:center;margin-bottom:6px}
 .row input{width:100%;min-width:0}
 .row input[type=color]{padding:2px;height:36px}
 .row .bar{margin:0;flex-wrap:nowrap}
@@ -44,12 +44,14 @@ textarea{width:100%;font:12px/1.5 Consolas,monospace}
 <p>Scriptableのコード全体を貼り付けて「読み込む」を押してください。</p>
 <textarea id="src" rows="8"></textarea>
 <div class="bar"><button id="load">読み込む</button><button id="reset" class="del">初期状態に戻す</button></div>
+<div class="bar"><button id="setBase" class="add">今の内容を初期状態にする</button></div>
 </details>
 <div id="msg" role="status"></div>
 </section>
 
 <section>
 <h2>組とボタンの編集</h2>
+<p>左から、画像ファイル名（例：photo.png）、ボタンの文字（例：大学HP）、ショートカット名の順に入力します。画像がないボタンは、画像の欄を空にします。</p>
 <div class="bar" id="tabs"></div>
 <div class="bar">
 <button class="add" id="newSet">組を追加</button>
@@ -124,11 +126,29 @@ const [W, H] = {
   extraLarge: [600, 280]
 }[family] || [120, 120];
 const gap = 8;
-const size = new Size((W - gap * (cols - 1)) / cols, (H - gap * (rows - 1)) / rows);
+const cellH = (H - gap * (rows - 1)) / rows;
+const size = new Size((W - gap * (cols - 1)) / cols, cellH);
 
 const w = new ListWidget();
 w.backgroundColor = new Color(bg);
 w.setPadding(10, 10, 10, 10);
+
+// 表示名の書き方： "メモ" / "📝" / "sf:camera.fill|写真" / "img:photo.png|大学HP"
+async function getImage(kind, value) {
+  if (kind === "sf") {
+    if (typeof SFSymbol === "undefined") return null;
+    const s = SFSymbol.named(value);
+    return s ? s.image : null;
+  }
+  if (typeof FileManager === "undefined") return null;
+  let fm;
+  try { fm = FileManager.iCloud(); fm.documentsDirectory(); }
+  catch (e) { fm = FileManager.local(); }
+  const path = fm.joinPath(fm.documentsDirectory(), value);
+  if (!fm.fileExists(path)) return null;
+  if (fm.isFileStoredIniCloud(path)) await fm.downloadFileFromiCloud(path);
+  return fm.readImage(path);
+}
 
 for (let r = 0; r < rows; r++) {
   const row = w.addStack();
@@ -140,12 +160,33 @@ for (let r = 0; r < rows; r++) {
     b.cornerRadius = 12;
     b.centerAlignContent();
     b.url = "shortcuts://run-shortcut?name=" + encodeURIComponent(name);
+    const mt = label.match(/^(sf|img):([^|]+)\|?(.*)$/);
+    const caption = mt ? mt[3] : label;
+    const img = mt ? await getImage(mt[1], mt[2].trim()) : null;
+
+    b.layoutVertically();
     b.addSpacer();
-    const t = b.addText(label);
-    t.font = Font.semiboldSystemFont(cols >= 4 ? 13 : 16);
-    t.textColor = new Color(fg);
-    t.lineLimit = 1;
-    t.minimumScaleFactor = 0.6;
+    if (img) {
+      const line = b.addStack();
+      line.addSpacer();
+      const pic = line.addImage(img);
+      const side = Math.min(size.width - 8, cellH - (caption ? 22 : 8));
+      pic.imageSize = new Size(side, side);
+      if (mt[1] === "sf") pic.tintColor = new Color(fg);
+      else pic.cornerRadius = 6;
+      line.addSpacer();
+    }
+    const text = caption || (img ? "" : mt ? mt[2] : label);
+    if (text) {
+      const line = b.addStack();
+      line.addSpacer();
+      const t = line.addText(text);
+      t.font = Font.semiboldSystemFont(img ? 11 : cols >= 4 ? 13 : 16);
+      t.textColor = new Color(fg);
+      t.lineLimit = 1;
+      t.minimumScaleFactor = 0.6;
+      line.addSpacer();
+    }
     b.addSpacer();
   }
   if (r < rows - 1) w.addSpacer(gap);
@@ -159,6 +200,7 @@ Script.complete();
 <script>
 const $ = id => document.getElementById(id);
 const KEY = "widgetSetsEditor";
+const BASE_KEY = "widgetSetsEditorBase"; // 利用者が登録した初期状態
 const tpl = $("tpl").textContent;
 let script = tpl, sets, cur;
 
@@ -277,7 +319,7 @@ async function emulate(code) {
 }
 
 function update() {
-  const c = +$("cols").value, r = +$("rowsN").value, f = $("family").value;
+  const c = +$("cols").value, r = +$("rowsN").value;
   [...$("rows").children].forEach((e, i) => e.classList.toggle("off", i >= c * r));
   const over = sets[cur].length - c * r;
   say(!sets["1"] ? "注意：組1がないと、組番号の指定ミス時にエラーになります。"
@@ -297,7 +339,16 @@ function render() {
   const list = sets[cur];
   $("rows").replaceChildren(...list.map((item, i) => {
     const row = el("div", { className: "row" });
-    const label = el("input", { value: item[0], placeholder: "表示名", oninput: () => { item[0] = label.value; update(); } });
+    // item[0] は "img:ファイル名|文字" の形で保持し、画面では2つの欄に分ける
+    const mt = item[0].match(/^(sf|img):([^|]*)\|?(.*)$/);
+    const image = el("input", { value: !mt ? "" : mt[1] === "sf" ? "sf:" + mt[2] : mt[2], placeholder: "画像ファイル名", title: "画像ファイル名" });
+    const label = el("input", { value: mt ? mt[3] : item[0], placeholder: "ボタンの文字", title: "ボタンの文字" });
+    image.oninput = label.oninput = () => {
+      const f = image.value.trim().replace(/^img:/, "").split("|")[0];
+      const src = !f ? "" : f.startsWith("sf:") ? f : "img:" + f;
+      item[0] = src ? src + (label.value ? "|" + label.value : "") : label.value;
+      update();
+    };
     const name = el("input", { value: item[1], placeholder: "ショートカット名", oninput: () => { item[1] = name.value; update(); } });
     const pick = el("input", { type: "color", value: item[2].toLowerCase(), title: "ボタン色", oninput: () => { item[2] = code.value = pick.value.toUpperCase(); update(); } });
     const code = el("input", { value: item[2], title: "色コード", onchange: () => { item[2] = hex(code.value) || item[2]; render(); } });
@@ -307,7 +358,7 @@ function render() {
       el("button", { textContent: "↑", title: "上へ", disabled: i === 0, onclick: () => move(-1) }),
       el("button", { textContent: "↓", title: "下へ", disabled: i === list.length - 1, onclick: () => move(1) }),
       el("button", { textContent: "削除", className: "del", onclick: () => { list.splice(i, 1); render(); } }));
-    row.append(el("span", { textContent: i + 1 }), label, name, pick, code, ops);
+    row.append(el("span", { textContent: i + 1 }), image, label, name, pick, code, ops);
     return row;
   }));
   update();
@@ -349,7 +400,14 @@ $("load").onclick = () => {
   try { load($("src").value); say("読み込みました。"); }
   catch (e) { say("読み込めません：" + e.message); }
 };
-$("reset").onclick = () => { load(tpl); say("初期状態に戻しました。"); };
+const base = () => {
+  try { return localStorage.getItem(BASE_KEY) || tpl; } catch (e) { return tpl; }
+};
+$("reset").onclick = () => { load(base()); say("初期状態に戻しました。"); };
+$("setBase").onclick = () => {
+  try { localStorage.setItem(BASE_KEY, $("out").value); say("今の内容を初期状態にしました。"); }
+  catch (e) { say("このブラウザでは保存できません。「.jsで保存」を使ってください。"); }
+};
 $("copy").onclick = () => copy($("out").value);
 $("copyParam").onclick = () => copy($("param").textContent);
 $("save").onclick = () => {
@@ -358,8 +416,16 @@ $("save").onclick = () => {
   URL.revokeObjectURL(a.href);
 };
 
-try { load(JSON.parse(localStorage.getItem(KEY)).script); }
-catch (e) { load(tpl); }
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY)).script;
+  if (saved.includes("getImage")) load(saved);
+  else { // 旧版の保存データは、組の内容だけ引き継ぐ
+    sets = parse(saved);
+    cur = Object.keys(sets)[0];
+    render();
+  }
+}
+catch (e) { load(base()); }
 </script>
 </body>
 </html>
