@@ -83,7 +83,8 @@ textarea{width:100%;font:12px/1.5 Consolas,monospace}
 </section>
 </main>
 
-<script type="text/plain" id="tpl">// 組ごとに [表示名, ショートカット名, ボタン色] を必要な数だけ設定
+<script type="text/plain" id="tpl">// SCRIPT_V3
+// 組ごとに [表示名, ショートカット名, ボタン色] を必要な数だけ設定
 const sets = {
   "1": [
     ["メモ", "メモを開く", "#1F1F1F"],
@@ -126,6 +127,8 @@ const [W, H] = {
   extraLarge: [600, 280]
 }[family] || [120, 120];
 const gap = 8;
+const IMG_RATIO = 0.45; // 文字ありのとき、画像の高さ＝ボタンの高さ×この値（大きいほど画像が大きい）
+const IMG_TEXT = 13;    // 画像があるときの文字サイズ
 const cellH = (H - gap * (rows - 1)) / rows;
 const size = new Size((W - gap * (cols - 1)) / cols, cellH);
 
@@ -170,7 +173,7 @@ for (let r = 0; r < rows; r++) {
       const line = b.addStack();
       line.addSpacer();
       const pic = line.addImage(img);
-      const side = Math.min(size.width - 8, cellH - (caption ? 22 : 8));
+      const side = Math.min(size.width - 8, caption ? Math.round(cellH * IMG_RATIO) : cellH - 12);
       pic.imageSize = new Size(side, side);
       if (mt[1] === "sf") pic.tintColor = new Color(fg);
       else pic.cornerRadius = 6;
@@ -181,7 +184,7 @@ for (let r = 0; r < rows; r++) {
       const line = b.addStack();
       line.addSpacer();
       const t = line.addText(text);
-      t.font = Font.semiboldSystemFont(img ? 11 : cols >= 4 ? 13 : 16);
+      t.font = Font.semiboldSystemFont(img ? IMG_TEXT : cols >= 4 ? 13 : 16);
       t.textColor = new Color(fg);
       t.lineLimit = 1;
       t.minimumScaleFactor = 0.6;
@@ -401,7 +404,7 @@ $("load").onclick = () => {
   catch (e) { say("読み込めません：" + e.message); }
 };
 const base = () => {
-  try { return localStorage.getItem(BASE_KEY) || tpl; } catch (e) { return tpl; }
+  try { const b = localStorage.getItem(BASE_KEY); return b && b.includes("SCRIPT_V3") ? b : tpl; } catch (e) { return tpl; }
 };
 $("reset").onclick = () => { load(base()); say("初期状態に戻しました。"); };
 $("setBase").onclick = () => {
@@ -418,7 +421,7 @@ $("save").onclick = () => {
 
 try {
   const saved = JSON.parse(localStorage.getItem(KEY)).script;
-  if (saved.includes("getImage")) load(saved);
+  if (saved.includes("SCRIPT_V3")) load(saved);
   else { // 旧版の保存データは、組の内容だけ引き継ぐ
     sets = parse(saved);
     cur = Object.keys(sets)[0];
